@@ -213,6 +213,20 @@ public partial class SettingsUi
         }
 
         ImGuiHelpers.ScaledDummy(5);
+        var yieldCharacters = _configService.Current.YieldCharactersToLightless;
+        if (ImGui.Checkbox("Let Lightless Sync handle people paired on both", ref yieldCharacters))
+        {
+            _configService.Current.YieldCharactersToLightless = yieldCharacters;
+            _configService.Save();
+        }
+        _uiShared.DrawHelpText("When someone is synced to you by both PlayerSync and Lightless Sync, both lock their look and Lightless keeps retrying and redrawing them, which makes them flash. "
+            + "With this on, PlayerSync releases anyone Lightless is handling and takes them back a few seconds after Lightless lets go.");
+        if (_lightlessCoexistence.YieldedCharacterCount > 0)
+        {
+            UiSharedService.ColorTextWrapped($"{_lightlessCoexistence.YieldedCharacterCount} people are currently handled by Lightless Sync instead of PlayerSync.", ImGuiColors.DalamudYellow);
+        }
+
+        ImGuiHelpers.ScaledDummy(5);
         using (ImRaii.Disabled(_lightlessCoexistence.IsYielding))
         {
             if (DrawMitigationCheckbox("Skeleton mapping fix", _mitigationsManager.SkeletonMappingFix.IsEnabled, out var mapping)

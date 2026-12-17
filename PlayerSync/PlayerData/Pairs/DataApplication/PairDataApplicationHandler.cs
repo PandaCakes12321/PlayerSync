@@ -2165,6 +2165,49 @@ public sealed partial class PairDataApplicationHandler : DisposableMediatorSubsc
         return _performanceConfig.Current.TextureCompressionModeOrDefault;
     }
 
+    /// <summary>
+    /// Reverts everything PlayerSync applied to this character (Glamourer lock, Penumbra collection,
+    /// Customize+, Heels, Moodles and the rest) while keeping the received character data, so it can be
+    /// reapplied later. Used when another sync plugin takes over the character. Framework thread only.
+    /// </summary>
+    public void ReleaseAppearanceOnFramework()
+    {
+        var charaHandler = _charaHandler ?? Pair.CachedPlayer?.CharacterHandler;
+        var contentId = _contentId != 0 ? _contentId : Pair.ContendId;
+        var name = string.IsNullOrEmpty(Pair.PlayerName) ? charaHandler?.Name ?? string.Empty : Pair.PlayerName;
+        try
+        {
+            var objectKinds = _customizeIds.Keys.Concat(_lociRegistrations.Keys).ToHashSet();
+            foreach (var data in new[] { _cachedData, _pendingData })
+            {
+                if (data != null)
+                {
+                    objectKinds.UnionWith(data.FileReplacements.Keys);
+                    objectKinds.UnionWith(data.GlamourerData.Keys);
+                    objectKinds.Add(ObjectKind.Player);
+                }
+            }
+
+            if (_penumbraCollection is { } collection)
+            {
+                _music.RemovePairOnFramework(collection);
+            }
+
+            Logger.LogInformation("Handing {name} ({user}) over to Lightless Sync", name, Pair);
+            _pairDataApplicationManager.RevertOrQueuePairOnFramework(contentId, name, Guid.NewGuid(), _penumbraCollection, _customizeIds.Values, objectKinds);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Error handing {name} over to Lightless Sync", name);
+        }
+        finally
+        {
+            _penumbraCollection = null;
+            _customizeIds.Clear();
+            _lociRegistrations.Clear();
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
