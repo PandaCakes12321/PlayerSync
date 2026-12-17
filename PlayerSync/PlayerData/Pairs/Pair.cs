@@ -72,9 +72,7 @@ public class Pair
     }
     internal long AdaptiveAppearanceBytes = -1;
     public bool IsVisible => CachedPlayer?.IsVisible ?? false;
-    /// <summary>True while another sync plugin (Lightless) is handling this character, so PlayerSync leaves it alone.</summary>
-    public bool YieldedToOtherSync { get; private set; }
-    public bool CanApplyModdedData => !YieldedToOtherSync && HasCachedPlayer && IsVisible && IsModelReady && DataHandler is { HasDataApplicationTaskRunning: false, IsZoneSyncLoadDelayed: false }
+    public bool CanApplyModdedData => HasCachedPlayer && IsVisible && IsModelReady && DataHandler is { HasDataApplicationTaskRunning: false, IsZoneSyncLoadDelayed: false }
         && DateTimeOffset.UtcNow - LastDataApplicationTime > TimeSpan.FromMilliseconds(250);
     public string? PlayerName => CachedPlayer?.PlayerName ?? string.Empty;
     public string PairUIDName => $"{UserData.UID}:{(string.IsNullOrWhiteSpace(PlayerName) ? "NULLPLAYER" : PlayerName)}";
@@ -139,33 +137,8 @@ public class Pair
 
     public void UpdateVisibility(bool visible)
     {
-        visible &= !YieldedToOtherSync;
         CachedPlayer?.UpdateVisibility(visible);
         DataHandler?.UpdateVisibility(visible);
-    }
-
-    /// <summary>
-    /// Hands this character over to another sync plugin: stops pending applications and releases the
-    /// Glamourer lock, Penumbra collection and other plugin state, keeping the received data so it can be
-    /// reapplied when the other plugin lets go. Must be called on the framework thread.
-    /// </summary>
-    public void YieldToOtherSyncOnFramework()
-    {
-        if (YieldedToOtherSync)
-        {
-            return;
-        }
-
-        YieldedToOtherSync = true;
-        CachedPlayer?.UpdateVisibility(false);
-        DataHandler?.UpdateVisibility(false);
-        DataHandler?.ReleaseAppearanceOnFramework();
-    }
-
-    /// <summary>Takes the character back after the other sync plugin let go; the caller restores visibility.</summary>
-    public void ReclaimFromOtherSync()
-    {
-        YieldedToOtherSync = false;
     }
 
     public async Task Initialize(string ident, string playerName, ulong contendId)
