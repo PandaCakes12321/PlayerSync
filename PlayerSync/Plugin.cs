@@ -166,6 +166,7 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddSingleton<SkeletonMappingFix>();
             collection.AddSingleton<ShaderBufferGuard>();
             collection.AddSingleton<MitigationsManager>();
+            collection.AddSingleton<LightlessCoexistence>();
             collection.AddSingleton((s) => new IpcProvider(s.GetRequiredService<ILogger<IpcProvider>>(),
                 pluginInterface,
                 s.GetRequiredService<CharaDataManager>(),
@@ -334,6 +335,7 @@ public sealed class Plugin : IDalamudPlugin
             //collection.AddHostedService(p => p.GetRequiredService<PlayerIdleStatusService>());
             collection.AddHostedService(p => p.GetRequiredService<SkeletonMappingFix>());
             collection.AddHostedService(p => p.GetRequiredService<ShaderBufferGuard>());
+            collection.AddHostedService(p => p.GetRequiredService<LightlessCoexistence>());
             collection.AddHostedService(p => p.GetRequiredService<ExperimentalMusic>());
         })
         .Build();

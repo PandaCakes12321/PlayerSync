@@ -60,6 +60,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
     private readonly IBroadcastManager _broadcastManager;
     private readonly PreloaderService _preloaderService;
     private readonly MitigationsManager _mitigationsManager;
+    private readonly LightlessCoexistence _lightlessCoexistence;
     private (int, int, FileCacheEntity) _currentProgress;
     private bool _deleteAccountPopupModalShown = false;
     private bool _deleteFilesPopupModalShown = false;
@@ -111,7 +112,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
         IGameConfig gameConfig, IpcManager ipcManager, CacheMonitor cacheMonitor,
         IBroadcastManager broadcastManager,
         DalamudUtilService dalamudUtilService, HttpClientProvider httpClientProvider, UiTheme theme,
-        PreloaderService preloaderService, MitigationsManager mitigationsManager) : base(logger, mediator, "PlayerSync Settings" + SettingsWindowId, performanceCollector)
+        PreloaderService preloaderService, MitigationsManager mitigationsManager, LightlessCoexistence lightlessCoexistence) : base(logger, mediator, "PlayerSync Settings" + SettingsWindowId, performanceCollector)
     {
         _configService = configService;
         _stageConfigService = stageConfigService;
@@ -137,6 +138,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
         _broadcastManager = broadcastManager;
         _preloaderService = preloaderService;
         _mitigationsManager = mitigationsManager;
+        _lightlessCoexistence = lightlessCoexistence;
         _gatewayUtils = new(logger);
         _theme = theme;
 

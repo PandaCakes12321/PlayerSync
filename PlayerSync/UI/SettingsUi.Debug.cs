@@ -1,5 +1,6 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
+using Dalamud.Interface.Colors;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using MareSynchronos.MareConfiguration.Configurations;
@@ -197,20 +198,41 @@ public partial class SettingsUi
         UiSharedService.TextWrapped("These protections help prevent game crashes. Changes apply immediately. Leave them enabled unless you are troubleshooting.");
 
         ImGuiHelpers.ScaledDummy(5);
-        if (DrawMitigationCheckbox("Skeleton mapping fix", _mitigationsManager.SkeletonMappingFix.IsEnabled, out var mapping)
-            && _mitigationsManager.SkeletonMappingFix.TrySetEnabled(mapping))
+        var yieldToLightless = _configService.Current.YieldMitigationsToLightless;
+        if (ImGui.Checkbox("Hand over to Lightless Sync when it is loaded", ref yieldToLightless))
         {
-            _configService.Current.EnableSkeletonMappingFix = mapping;
+            _configService.Current.YieldMitigationsToLightless = yieldToLightless;
             _configService.Save();
+            _lightlessCoexistence.Reevaluate();
+        }
+        _uiShared.DrawHelpText("Lightless Sync hooks the same animation functions as the skeleton mapping fix and the animation bind guard, and the two disagree on how to handle modded animations. "
+            + "While Lightless is loaded, these two are switched off and Lightless's own guards handle the same crashes. They come back on when Lightless unloads.");
+        if (_lightlessCoexistence.IsYielding)
+        {
+            UiSharedService.ColorTextWrapped("Lightless Sync is loaded: the skeleton mapping fix and animation bind guard are currently handed over to it.", ImGuiColors.DalamudYellow);
+        }
+
+        ImGuiHelpers.ScaledDummy(5);
+        using (ImRaii.Disabled(_lightlessCoexistence.IsYielding))
+        {
+            if (DrawMitigationCheckbox("Skeleton mapping fix", _mitigationsManager.SkeletonMappingFix.IsEnabled, out var mapping)
+                && _mitigationsManager.SkeletonMappingFix.TrySetEnabled(mapping))
+            {
+                _configService.Current.EnableSkeletonMappingFix = mapping;
+                _configService.Save();
+            }
         }
         _uiShared.DrawHelpText("Resizes the animation mapping table when a track references a bone beyond the skeleton's bone count. Skips bindings with negative bone indices.");
 
         ImGuiHelpers.ScaledDummy(5);
-        if (DrawMitigationCheckbox("Animation bind guard", _mitigationsManager.AnimationBindGuard.IsEnabled, out var animation)
-            && _mitigationsManager.AnimationBindGuard.TrySetEnabled(animation))
+        using (ImRaii.Disabled(_lightlessCoexistence.IsYielding))
         {
-            _configService.Current.EnableAnimationBindGuard = animation;
-            _configService.Save();
+            if (DrawMitigationCheckbox("Animation bind guard", _mitigationsManager.AnimationBindGuard.IsEnabled, out var animation)
+                && _mitigationsManager.AnimationBindGuard.TrySetEnabled(animation))
+            {
+                _configService.Current.EnableAnimationBindGuard = animation;
+                _configService.Save();
+            }
         }
         _uiShared.DrawHelpText("Skips an animation update if the skeleton mapper is temporarily missing during a redraw.");
 
