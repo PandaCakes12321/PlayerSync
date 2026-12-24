@@ -8,6 +8,7 @@ using Dalamud.Plugin.Services;
 using Dalamud.Utility;
 using MareSynchronos.API.Data;
 using MareSynchronos.FileCache;
+using MareSynchronos.Interop;
 using MareSynchronos.Interop.Ipc;
 using MareSynchronos.MareConfiguration;
 using MareSynchronos.PlayerData.Pairs;
@@ -22,6 +23,7 @@ using MareSynchronos.WebAPI.Files.Models;
 using MareSynchronos.WebAPI.SignalR.Utils;
 using MareSynchronos.WebAPI.SignalR;
 using Microsoft.Extensions.Logging;
+using PlayerSync.Api;
 using PlayerSync.Interop.Mitigations;
 using PlayerSync.PlayerData.Pairs;
 using System.Collections.Concurrent;
@@ -46,6 +48,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
     private readonly FileTransferOrchestrator _fileTransferOrchestrator;
     private readonly IGameConfig _gameConfig;
     private readonly IpcManager _ipcManager;
+    private readonly IpcGenericPluginProvider _genericPluginProvider;
     private readonly PairManager _pairManager;
     private readonly PairDataApplicationManager _dataManager;
     private readonly PerformanceCollectorService _performanceCollector;
@@ -59,6 +62,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
     private readonly IProgress<(int, int, FileCacheEntity)> _validationProgress;
     private readonly IBroadcastManager _broadcastManager;
     private readonly PreloaderService _preloaderService;
+    private readonly ExperimentalMusic _music;
     private readonly MitigationsManager _mitigationsManager;
     private readonly LightlessCoexistence _lightlessCoexistence;
     private (int, int, FileCacheEntity) _currentProgress;
@@ -112,7 +116,8 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
         IGameConfig gameConfig, IpcManager ipcManager, CacheMonitor cacheMonitor,
         IBroadcastManager broadcastManager,
         DalamudUtilService dalamudUtilService, HttpClientProvider httpClientProvider, UiTheme theme,
-        PreloaderService preloaderService, MitigationsManager mitigationsManager, LightlessCoexistence lightlessCoexistence) : base(logger, mediator, "PlayerSync Settings" + SettingsWindowId, performanceCollector)
+        PreloaderService preloaderService, MitigationsManager mitigationsManager, ExperimentalMusic music, IpcGenericPluginProvider genericPluginProvider, LightlessCoexistence lightlessCoexistence)
+        : base(logger, mediator, "PlayerSync Settings" + SettingsWindowId, performanceCollector)
     {
         _configService = configService;
         _stageConfigService = stageConfigService;
@@ -130,6 +135,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
         _apiController = apiController;
         _gameConfig = gameConfig;
         _ipcManager = ipcManager;
+        _genericPluginProvider = genericPluginProvider;
         _cacheMonitor = cacheMonitor;
         _dalamudUtilService = dalamudUtilService;
         _httpClientProvider = httpClientProvider;
@@ -139,6 +145,7 @@ public partial class SettingsUi : WindowMediatorSubscriberBase
         _preloaderService = preloaderService;
         _mitigationsManager = mitigationsManager;
         _lightlessCoexistence = lightlessCoexistence;
+        _music = music;
         _gatewayUtils = new(logger);
         _theme = theme;
 

@@ -8,6 +8,7 @@ using MareSynchronos.PlayerData.Pairs;
 using MareSynchronos.Services;
 using MareSynchronos.Services.Configuration;
 using MareSynchronos.Services.Mediator;
+using MareSynchronos.Utils;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
@@ -25,17 +26,14 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         public readonly ulong ObjectId = actor.GameObjectId;
         public Dictionary<string, string> Paths = paths;
         public volatile HashSet<string>? Effects;
-        public Cue? Current
+        public Cue? Current;
+        public (Cue? Source, ushort Emote, int Slot, ushort Timeline) MutedPerformance;
+
+        public void ClearPlayback()
         {
-            get;
-            set
-            {
-                field = value;
-                if (value == null)
-                {
-                    Owner.SetDjPlaying(false);
-                }
-            }
+            Current = null;
+            MutedPerformance = default;
+            Owner.SetDjPlaying(false);
         }
     }
 
@@ -47,6 +45,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         public bool Playing = true;
         public int Revision;
         public bool Pending;
+        public bool Suppressed;
     }
 
     // Include the emitter field offsets so the hook stays disabled if those offsets change
@@ -57,8 +56,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
     private readonly Hook<PlayCue>? _playCue;
 
     private delegate nint DestroyEmitter(nint emitter);
-    [Signature("40 53 48 83 EC 20 48 8D 05 ?? ?? ?? ?? 48 8B D9 48 89 01 E8 ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 83 B8 90 2B 00 00 00 74 ?? 48 89 7C 24 30 48 8B BB 00 03 00 00",
-        DetourName = nameof(OnDestroyEmitter))]
+    [Signature("40 53 48 83 EC 20 48 8D 05 ?? ?? ?? ?? 48 8B D9 48 89 01 E8 ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 83 B8 90 2B 00 00 00 74 ?? 48 89 7C 24 30 48 8B BB 00 03 00 00", DetourName = nameof(OnDestroyEmitter))]
     private readonly Hook<DestroyEmitter>? _destroyEmitter;
 
     private unsafe delegate void UpdateTimelineSound(TimelineSound* clip, float elapsed, byte advancing);
@@ -66,8 +64,9 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
     private readonly Hook<UpdateTimelineSound>? _updateTimelineSound;
 
     // Penumbra hooks this entry point as ScheduleClipUpdate to select the owning actor's collection
-    [Signature("40 53 55 56 57 48 81 EC ?? ?? ?? ?? 48 8B F9", Fallibility = Fallibility.Fallible)]
-    private readonly nint _playTimelineSound = 0;
+    private unsafe delegate void PlayTimelineSound(TimelineSound* clip);
+    [Signature("40 53 55 56 57 48 81 EC ?? ?? ?? ?? 48 8B F9", DetourName = nameof(OnPlayTimelineSound), Fallibility = Fallibility.Fallible)]
+    private readonly Hook<PlayTimelineSound>? _playTimelineSound = null;
 
     // Both Apricot render passes test the alpha at color + 0x3C before drawing
     private delegate void PrepareEffect(nint instance, byte pass);
@@ -88,6 +87,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
     private readonly IpcCallerPenumbra _penumbra;
     private readonly ILogger<ExperimentalMusic> _logger;
     private readonly IFramework _framework;
+    private readonly IGameInteropProvider _gameInteropProvider;
     private readonly DalamudUtilService _dalamudUtil;
     private readonly IClientState _clientState;
     private readonly MareConfigService _configService;
@@ -102,6 +102,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
     private readonly Dictionary<int, PairPlaybackState> _pairsByIndex = [];
     private readonly Dictionary<nint, Cue> _emitters = [];
     private readonly Dictionary<nint, Cue> _localCues = [];
+    private bool _initialized;
     private volatile bool _ready;
 
     public ExperimentalMusic(IpcCallerPenumbra penumbra, ILogger<ExperimentalMusic> logger, IFramework framework, DalamudUtilService dalamudUtil, IGameInteropProvider gameInteropProvider,
@@ -118,26 +119,65 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         _pairManager = pairManager;
         _glamourer = glamourer;
         _mareMediator = mediator;
-
-        gameInteropProvider.InitializeFromAttributes(this);
+        _gameInteropProvider = gameInteropProvider;
     }
 
     public MareMediator Mediator => _mareMediator;
 
-    private bool Enabled => _ready && _configService.Current.UseExperimentalAudio && _configService.Current.UseExperimentalRedrawHandler;
+    public bool HooksEnabled => _ready && !_configService.Current.ExperimentalAudioHooksDisabled;
+    public bool ShouldMuteDj(Pair pair) => Enabled && _configService.Current.MuteSyncDjAudio && _pairManager.Value.IsDj(pair);
+
+    private bool Enabled => _ready && _configService.Current.ExperimentalAudioEnabled;
     private bool AutoPlayLocalSong => Enabled && _configService.Current.AutoPlaySongOnTrackSelection && _glamourer.AutoReloadGearEnabled && _penumbra.APIAvailable;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (_playCue == null || _destroyEmitter == null)
+        if (!_configService.Current.ExperimentalAudioHooksDisabled)
         {
-            _logger.LogTrace("[MUSIC] AVFX sound routing unavailable");
-
-            return Task.CompletedTask;
+            Start();
         }
 
+        return Task.CompletedTask;
+    }
+
+    public void UpdateHooks()
+    {
+        _dalamudUtil.EnsureIsOnFramework();
+        bool enable = !_configService.Current.ExperimentalAudioHooksDisabled;
+        if (_ready == enable)
+        {
+            return;
+        }
+
+        if (enable)
+        {
+            Start();
+        }
+        else
+        {
+            Stop();
+        }
+
+        Mediator.Publish(new ExperimentalAudioHooksChangedMessage());
+    }
+
+    private void Start()
+    {
         try
         {
+            if (!_initialized)
+            {
+                _initialized = true;
+                _gameInteropProvider.InitializeFromAttributes(this);
+            }
+
+            if (_playCue == null || _destroyEmitter == null)
+            {
+                _logger.LogTrace("[MUSIC] AVFX sound routing unavailable");
+
+                return;
+            }
+
             _ = _pairManager.Value; // Resolve the pair manager before enabling AVFX hooks
             _destroyEmitter.Enable();
             _playCue.Enable();
@@ -151,19 +191,19 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         }
         catch (Exception ex)
         {
-            _playCue.Disable();
-            _destroyEmitter.Disable();
-            _logger.LogTrace(ex, "[MUSIC] AVFX sound routing unavailable");
+            Stop();
+            _logger.LogWarning(ex, "[MUSIC] AVFX sound routing unavailable");
 
-            return Task.CompletedTask;
+            return;
         }
 
         UpdateVisualSuppression();
-        if (_updateTimelineSound != null && _playTimelineSound != 0)
+        if (_updateTimelineSound != null && _playTimelineSound != null)
         {
             try
             {
                 _updateTimelineSound.Enable();
+                _playTimelineSound.TrySetEnabled(true, _logger);
                 _logger.LogTrace("[MUSIC] C063 sound routing ready");
             }
             catch (Exception ex)
@@ -171,19 +211,18 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
                 _logger.LogTrace(ex, "[MUSIC] C063 unavailable, retaining normal redraws for timeline sounds");
             }
         }
-
-        return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        return _framework.RunOnFrameworkThread(Stop);
+        return _dalamudUtil.RunCleanupAsync(Stop, cancellationToken);
     }
 
     public void Dispose()
     {
         _prepareEffect?.Dispose();
         _drawEffect?.Dispose();
+        _playTimelineSound?.Dispose();
         _updateTimelineSound?.Dispose();
         _playCue?.Dispose();
         _destroyEmitter?.Dispose();
@@ -195,7 +234,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         _dalamudUtil.EnsureIsOnFramework();
         lock (_gate)
         {
-            if (!_ready || (paths == null && effects == null) || !owner.IsVisible)
+            if (!HooksEnabled || (paths == null && effects == null) || !owner.IsVisible)
             {
                 RemovePairOnFramework(collection);
 
@@ -268,6 +307,22 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         }
     }
 
+    // sound changes can leave the filtered Penumbra mappings identical
+    public void UpdateMutedPaths(Guid collection, Pair owner, Dictionary<string, string> paths)
+    {
+        lock (_gate)
+        {
+            if (_pairs.TryGetValue(collection, out var pair) && pair.Owner == owner)
+            {
+                pair.Paths = paths;
+                if (pair.Current is { } cue && !paths.ContainsKey(cue.Path))
+                {
+                    RemoveCue(cue);
+                }
+            }
+        }
+    }
+
     public void RemovePairOnFramework(Guid collection, bool resumeNativePlayback = false)
     {
         _dalamudUtil.EnsureIsOnFramework();
@@ -280,7 +335,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
 
             _pairsByActor.TryRemove(pair.Actor, out _);
             _pairsByIndex.Remove(pair.Index);
-            pair.Current = null;
+            pair.ClearPlayback();
             foreach (var cue in _emitters.Values)
             {
                 if (cue.Pair == pair)
@@ -322,7 +377,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
 
             // Skip only explicitly recognized songs, and only if one is playing through a supported cue
             var cue = pair.Current;
-            if (cue is not { Playing: true } || !swaps.Contains(cue.Path) || cue is TimelineCue { Live: false })
+            if (cue == null || (!cue.Playing && !cue.Pending) || !swaps.Contains(cue.Path) || (cue is TimelineCue timeline && (!timeline.Live || pair.Owner.IsDjAudioFiltered || ShouldMuteDj(pair.Owner))))
             {
                 _logger.LogTrace("[MUSIC] No live song cue, retaining redraw actor: {actor:X} active path: {path}", pair.Actor, cue?.Path);
 
@@ -345,7 +400,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         {
             _ready = false;
             // During game shutdown Dalamud can run the callback on the caller's thread
-            if (_framework.IsInFrameworkUpdateThread)
+            if (!_dalamudUtil.IsGameUnloading && _framework.IsInFrameworkUpdateThread)
             {
                 foreach (var cue in _emitters.Values.Concat(_localCues.Values))
                 {
@@ -355,7 +410,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
 
             foreach (var pair in _pairs.Values)
             {
-                pair.Current = null;
+                pair.ClearPlayback();
             }
 
             _localCues.Clear();
@@ -365,11 +420,12 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
             _emitters.Clear();
         }
 
-        _updateTimelineSound?.Disable();
-        _prepareEffect?.Disable();
-        _drawEffect?.Disable();
-        _playCue?.Disable();
-        _destroyEmitter?.Disable();
+        _playTimelineSound.TrySetEnabled(false, _logger);
+        _updateTimelineSound.TrySetEnabled(false, _logger);
+        _prepareEffect.TrySetEnabled(false, _logger);
+        _drawEffect.TrySetEnabled(false, _logger);
+        _playCue.TrySetEnabled(false, _logger);
+        _destroyEmitter.TrySetEnabled(false, _logger);
     }
 
     private void OnTrackSelection()
@@ -388,7 +444,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
             Enabled, _configService.Current.AutoPlaySongOnTrackSelection, _glamourer.AutoReloadGearEnabled, autoplay);
         if (autoplay)
         {
-            _ = _framework.RunOnTick(RefreshLocalSongs, delayTicks: 1);
+            _ = _framework.RunOnTick(RefreshLocalSongs, delayTicks: 1, cancellationToken: _dalamudUtil.ApplicationStopping);
         }
     }
 
@@ -480,7 +536,7 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
         }
 
         int revision = ++cue.Revision;
-        _ = _framework.RunOnTick(() => ResumeCueOnFramework(cue, revision), delayTicks: 3);
+        _ = _framework.RunOnTick(() => ResumeCueOnFramework(cue, revision), delayTicks: 3, cancellationToken: _dalamudUtil.ApplicationStopping);
     }
 
     private bool IsCueCurrent(Cue cue, int revision)
@@ -538,6 +594,18 @@ public sealed partial class ExperimentalMusic : IHostedService, IMediatorSubscri
 
             if (valid)
             {
+                // Keep the emitter silent until the muted mappings are applied
+                if (Enabled && _configService.Current.MuteSyncDjAudio && cue is not TimelineCue)
+                {
+                    cue.Pending = false;
+                    cue.Suppressed = true;
+                    cue.Playing = false;
+                    RememberPerformance(pair, cue);
+                    pair.Owner.SetDjPlaying(true);
+
+                    return;
+                }
+
                 ResumeSongPlayback(cue);
             }
             else

@@ -47,7 +47,7 @@ public sealed class PairHandler : DisposableMediatorSubscriberBase
             {
                 VisibleSinceTick = value ? Environment.TickCount64 : 0;
                 _isVisible = value;
-                string text = "User Visibility Changed, now: " + (_isVisible ? "Is Visible" : "Is not Visible");
+                string text = _isVisible ? "Player entered visibility range." : "Player left visibility range.";
                 Mediator.Publish(new EventMessage(new Event(PlayerName, Pair.UserData, nameof(PairHandler), EventSeverity.Informational, text)));
                 Mediator.Publish(new RefreshUiMessage());
             }
@@ -60,6 +60,8 @@ public sealed class PairHandler : DisposableMediatorSubscriberBase
     public nint PlayerCharacter => _dalamudUtil.IsOnFrameworkThread && IsVisible && _dalamudUtil.TryGetPlayerAddressAndIndexOnFrameworkByContentId(Pair.ContendId, out var address, out _) ? address : nint.Zero;
     public ulong PlayerCharacterId => _charaHandler?.PlayerCharacterId ?? 0;
     public string? PlayerName { get; private set; }
+    public string? PlayerHomeWorld { get; private set; }
+    public string? PlayerNameWorld => (string.IsNullOrWhiteSpace(PlayerName) || string.IsNullOrWhiteSpace(PlayerHomeWorld)) ? null : $"{PlayerName}@{PlayerHomeWorld}";
     public ulong ContentId => _charaHandler?.ContentId ?? 0;
     public string PlayerNameHash => Pair.HashedCID;
     public override string ToString()
@@ -67,15 +69,23 @@ public sealed class PairHandler : DisposableMediatorSubscriberBase
         return Pair == null ? base.ToString() ?? string.Empty : Pair.UserData.AliasOrUID + ":" + PlayerName + ":" + (IsVisible ? "HasChar" : "NoChar");
     }
 
-    public async Task Initialize(string name, ulong contendId)
+    public async Task Initialize(string name, uint homeWorldId, ulong contendId, CancellationToken cancellationToken)
     {
         _charaHandler = await _gameObjectHandlerFactory.Create(ObjectKind.Player, () =>
         {
             _dalamudUtil.TryGetPlayerAddressAndIndexOnFrameworkByContentId(contendId, out var address, out _);
 
             return address;
-        }, contendId, isOwnObject: false).ConfigureAwait(false);
+        }, contendId, cancellationToken).ConfigureAwait(false);
+        if (Pair.CachedPlayer != this || cancellationToken.IsCancellationRequested)
+        {
+            // a disconnect can detach this player while the framework creates its handler
+            Interlocked.Exchange(ref _charaHandler, null)?.Dispose();
+            return;
+        }
+
         PlayerName = name;
+        PlayerHomeWorld = _dalamudUtil.GetWorldName((int)homeWorldId);
         _serverConfigManager.AutoPopulateNoteForUid(Pair.UserData.UID, name);
     }
 
@@ -87,6 +97,11 @@ public sealed class PairHandler : DisposableMediatorSubscriberBase
     private void OnPenumbraResourceLoaded(PenumbraPairResourceLoadMessage resourceLoad)
     {
         if (_configService.Current.DebugDisableSoundIndicators || !_dalamudUtil.IsOnFrameworkThread || !IsVisible || resourceLoad.ContentId != Pair.ContendId)
+        {
+            return;
+        }
+
+        if (!Pair.HasSyncedResource(resourceLoad.GamePath, resourceLoad.FilePath))
         {
             return;
         }
@@ -120,8 +135,7 @@ public sealed class PairHandler : DisposableMediatorSubscriberBase
         Logger.LogDebug("Disposing {name} ({user})", name, Pair);
         try
         {
-            _charaHandler?.Dispose();
-            _charaHandler = null;
+            Interlocked.Exchange(ref _charaHandler, null)?.Dispose();
         }
         catch (Exception ex)
         {

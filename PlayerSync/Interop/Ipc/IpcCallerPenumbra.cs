@@ -1,6 +1,7 @@
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc.Exceptions;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using Luna;
 using MareSynchronos.MareConfiguration.Models;
 using MareSynchronos.Services;
 using MareSynchronos.Services.Configuration;
@@ -8,7 +9,6 @@ using MareSynchronos.Services.Mediator;
 using MareSynchronos.Services.Models;
 using Microsoft.Extensions.Logging;
 using Penumbra.Api.Enums;
-using Penumbra.Api.Helpers;
 using Penumbra.Api.IpcSubscribers;
 
 namespace MareSynchronos.Interop.Ipc;
@@ -56,6 +56,7 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
     private readonly GetModPath _penumbraGetModPath;
     private readonly GetModList _penumbraGetModList;
     private readonly ResolvePlayerPathsAsync _penumbraResolvePaths;
+    private readonly ResolvePath _resolveCollectionPath;
     private readonly GetGameObjectResourcePaths _penumbraResourcePaths;
     private readonly ResolveGameObjectPath _resolveGameObjectPath;
     private Func<nint, nint>? _actorFromDrawObject;
@@ -84,10 +85,12 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
         _penumbraRemoveTemporaryCollection = new DeleteTemporaryCollection(pi);
         _penumbraAssignTemporaryCollection = new AssignTemporaryCollection(pi);
         _penumbraResolvePaths = new ResolvePlayerPathsAsync(pi);
+        _resolveCollectionPath = new ResolvePath(pi);
         _penumbraEnabled = new GetEnabledState(pi);
         _penumbraModSettingChanged = ModSettingChanged.Subscriber(pi, (change, collection, directory, inherited) =>
         {
             Logger.LogTrace("[REDRAW] Penumbra.ModSettingChanged type: {change} collection: {collection} mod: {directory} inherited: {inherited}", change, collection, directory, inherited);
+            _mareMediator.Publish(new PenumbraCollectionChangedMessage(collection));
             if (change == ModSettingChange.EnableState)
             {
                 _mareMediator.Publish(new PenumbraModSettingChangedMessage());
@@ -323,11 +326,23 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
         return _resolveGameObjectPath.Invoke(gamePath, index);
     }
 
-    public bool UsesCollectionOnFramework(ushort index, Guid collection)
+    public Guid? GetCollectionOnFramework(ushort index)
     {
         var (valid, _, effective) = _actorCollection.Invoke(index);
 
-        return valid && effective.Id == collection;
+        return valid ? effective.Id : null;
+    }
+
+    public bool UsesCollectionOnFramework(ushort index, Guid collection)
+    {
+        return GetCollectionOnFramework(index) == collection;
+    }
+
+    public string ResolveCollectionPath(Guid collection, string gamePath)
+    {
+        var result = _resolveCollectionPath.Invoke(collection, gamePath, out var resolved);
+
+        return result == PenumbraApiEc.Success && resolved != null ? resolved : throw new InvalidOperationException($"Could not resolve {gamePath} in collection {collection} ({result})");
     }
 
     public string GetMetaManipulationsOnFramework()
@@ -366,16 +381,18 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
         return true;
     }
 
-    public void RemoveTemporaryCollectionOnFramework(ILogger logger, Guid applicationId, Guid collId)
+    public bool RemoveTemporaryCollectionOnFramework(ILogger logger, Guid applicationId, Guid collId)
     {
         _dalamudUtil.EnsureIsOnFramework();
         if (!APIAvailable || collId == Guid.Empty)
         {
-            return;
+            return false;
         }
 
         var result = _penumbraRemoveTemporaryCollection.Invoke(collId);
         logger.LogTrace("[{applicationId}] RemoveTemporaryCollection: {result}", applicationId, result);
+
+        return result is PenumbraApiEc.Success or PenumbraApiEc.CollectionMissing;
     }
 
     public bool SetPairAppearanceOnFramework(Guid app, Guid collection, string uid, Dictionary<string, string> paths, string metadata, bool clearingMetadata)
@@ -470,7 +487,7 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
         if (gamePath.EndsWith(".scd", StringComparison.OrdinalIgnoreCase))
         {
             fileType = ResourceFileType.Scd;
-            if (Logger.IsEnabled(LogLevel.Trace) && _performanceConfigurationManager.IsDjSound(gamePath)) // Only check filenames here for the resource trace
+            if (Logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Trace) && _performanceConfigurationManager.IsDjSound(gamePath)) // Only check filenames here for the resource trace
             {
                 Logger.LogTrace("[MUSIC] Sound resource actor: {actor:X} path: {path} file: {file}", ptr, gamePath, filePath);
             }
@@ -484,6 +501,11 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
             return;
         }
 
+        if (MatchesResourcePath(gamePath, filePath)) // not modded
+        {
+            return;
+        }
+
         _ = _dalamudUtil.RunOnFrameworkThread(() =>
         {
             ulong contentId = _dalamudUtil.GetContentIdForObjectAddressOnFramework(ptr);
@@ -492,6 +514,31 @@ public sealed class IpcCallerPenumbra : DisposableMediatorSubscriberBase, IIpcCa
                 _mareMediator.Publish(new PenumbraPairResourceLoadMessage(contentId, gamePath, filePath, fileType));
             }
         });
+    }
+
+    public static bool MatchesResourcePath(string path, string filePath)
+    {
+        // Penumbra can prefix even an unchanged game path with |collection data|
+        var resolved = filePath.AsSpan(filePath.LastIndexOf('|') + 1);
+        if (resolved.Length != path.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < path.Length; i++)
+        {
+            if (path[i] == resolved[i] || (path[i] is '/' or '\\' && resolved[i] is '/' or '\\'))
+            {
+                continue;
+            }
+
+            if (char.ToUpperInvariant(path[i]) != char.ToUpperInvariant(resolved[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void PenumbraDispose()

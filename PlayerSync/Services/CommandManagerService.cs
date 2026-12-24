@@ -18,6 +18,8 @@ public sealed class CommandManagerService : IDisposable
 {
     private const string _commandName = "/sync";
     private const string _secondaryCommandName = "/psync";
+    // one command for the public syncs: /syncs toggles ZoneSync (on|off to set it) - bind it to a button
+    private const string _syncsCommandName = "/syncs";
 
     private readonly ApiController _apiController;
     private readonly ICommandManager _commandManager;
@@ -93,6 +95,13 @@ public sealed class CommandManagerService : IDisposable
         // So we can use this in a couple other chat printerrors 
         CommandAlias.Active = ActiveAlias;
 
+        var syncsHandler = new CommandInfo(OnSyncsCommand)
+        {
+            HelpMessage = "Toggles the public syncs (ZoneSync). /syncs on|off sets it.",
+            ShowInHelp = true
+        };
+        TryAddHandler_NoThrow(_syncsCommandName, syncsHandler);
+
         if (!psyncOk && !syncOk)
         {
             _log.Error("Failed to register both {Primary} and {Fallback}.", _commandName, _secondaryCommandName);
@@ -104,6 +113,14 @@ public sealed class CommandManagerService : IDisposable
     {
         SafeRemove(_commandName);
         SafeRemove(_secondaryCommandName);
+        SafeRemove(_syncsCommandName);
+    }
+
+    // /syncs [on|off]: the same as "/sync zonesync" - toggles it when no word is given
+    private void OnSyncsCommand(string command, string args)
+    {
+        var word = args.Trim().ToLowerInvariant();
+        OnCommand(_commandName, word is "on" or "off" ? $"zonesync {word}" : "zonesync");
     }
 
     // Build the full help string
@@ -216,7 +233,7 @@ public sealed class CommandManagerService : IDisposable
         }
         else if (string.Equals(splitArgs[0], "pav", StringComparison.OrdinalIgnoreCase))
         {
-            _mediator.Publish(new UiToggleMessage(typeof(PairAnalysisViewerUI)));
+            _mediator.Publish(new UiOpenMessage(typeof(PairAnalysisViewerUI)));
         }
         else if (string.Equals(splitArgs[0], "gpose", StringComparison.OrdinalIgnoreCase))
         {

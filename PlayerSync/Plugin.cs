@@ -40,43 +40,18 @@ using PlayerSync.Interop.Dalamud;
 
 namespace MareSynchronos;
 
-public sealed class Plugin : IDalamudPlugin
+public sealed class Plugin : IAsyncDalamudPlugin
 {
     private readonly IHost _host;
+    private readonly Lazy<Task> _shutdown;
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IDataManager gameData,
         IFramework framework, IObjectTable objectTable, IClientState clientState, IPlayerState playerState, ICondition condition, IChatGui chatGui,
         IGameGui gameGui, IDtrBar dtrBar, IPluginLog pluginLog, ITargetManager targetManager, INotificationManager notificationManager,
-        ITextureProvider textureProvider, IContextMenu contextMenu, IGameInteropProvider gameInteropProvider, IGameConfig gameConfig,
-        ISigScanner sigScanner, INamePlateGui namePlateGui, IDataManager dataManager)
+        ITextureProvider textureProvider, IContextMenu contextMenu, IAddonLifecycle addonLifecycle, IGameInteropProvider gameInteropProvider, IGameConfig gameConfig,
+        ISigScanner sigScanner, INamePlateGui namePlateGui, IDataManager dataManager, IGameLifecycle gameLifecycle)
     {
-        if (!Directory.Exists(pluginInterface.ConfigDirectory.FullName))
-            Directory.CreateDirectory(pluginInterface.ConfigDirectory.FullName);
-        var traceDir = Path.Join(pluginInterface.ConfigDirectory.FullName, "tracelog");
-        if (!Directory.Exists(traceDir))
-            Directory.CreateDirectory(traceDir);
-
-        foreach (var file in Directory.EnumerateFiles(traceDir)
-            .Select(f => new FileInfo(f))
-            .OrderByDescending(f => f.LastWriteTimeUtc).Skip(9))
-        {
-            int attempts = 0;
-            bool deleted = false;
-            while (!deleted && attempts < 5)
-            {
-                try
-                {
-                    file.Delete();
-                    deleted = true;
-                }
-                catch
-                {
-                    attempts++;
-                    Thread.Sleep(500);
-                }
-            }
-        }
-
+        pluginInterface.ConfigDirectory.Create();
         FileValidation.Initialize(pluginInterface);
 
         _host = new HostBuilder()
@@ -85,14 +60,39 @@ public sealed class Plugin : IDalamudPlugin
         {
             lb.ClearProviders();
             lb.AddDalamudLogging(pluginLog, gameData.HasModifiedGameDataFiles);
-            lb.AddFile(Path.Combine(traceDir, $"mare-trace-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}.log"), (opt) =>
+            lb.SetMinimumLevel(LogLevel.Trace);
+
+            DirectoryInfo traceDir;
+            try
+            {
+                traceDir = pluginInterface.ConfigDirectory.CreateSubdirectory("tracelog");
+                foreach (var file in traceDir.EnumerateFiles("mare-trace-*.log").OrderByDescending(f => f.LastWriteTimeUtc).Skip(9))
+                {
+                    try
+                    {
+                        file.Delete();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Another game instance may still be using this log, happens during dev reload and can error preventing the plugin from loading
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                pluginLog.Warning(ex, "Could not create the trace log directory. File logging disabled.");
+
+                return;
+            }
+
+            lb.AddFile(Path.Combine(traceDir.FullName, $"mare-trace-{Environment.ProcessId}-{DateTime.Now:yyyy-MM-dd-HH-mm-ss-fff}.log"), opt =>
             {
                 opt.Append = true;
                 opt.RollingFilesConvention = FileLoggerOptions.FileRollingConvention.Ascending;
                 opt.MinLevel = LogLevel.Trace;
-                opt.FileSizeLimitBytes = 50 * 1024 * 1024;
+                opt.FileSizeLimitBytes = 50 * 1024 * 1024; // 50MB
+                opt.HandleFileError = error => pluginLog.Warning(error.ErrorException, "Could not open trace log {LogFileName}. File logging disabled.", error.LogFileName);
             });
-            lb.SetMinimumLevel(LogLevel.Trace);
         })
         .ConfigureServices(collection =>
         {
@@ -107,6 +107,7 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddSingleton(gameInteropProvider);
             collection.AddSingleton(sigScanner);
             collection.AddSingleton(framework);
+            collection.AddSingleton(gameLifecycle);
             collection.AddSingleton(clientState);
             collection.AddSingleton(playerState);
             collection.AddSingleton(dataManager);
@@ -121,6 +122,7 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddSingleton<ServerConfigurationManager>();
             collection.AddSingleton<PerformanceConfigurationManager>();
             collection.AddSingleton<ApiController>();
+            collection.AddSingleton<IpcGenericPluginProvider>();
             collection.AddSingleton<PerformanceCollectorService>();
             collection.AddSingleton<HubFactory>();
             collection.AddSingleton<FileUploadManager>();
@@ -132,6 +134,7 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddSingleton<MarePlugin>();
             collection.AddSingleton<MareProfileManager>();
             collection.AddSingleton<GameObjectHandlerFactory>();
+            collection.AddSingleton<PlayerDataFactory>();
             collection.AddSingleton<FileDownloadManagerFactory>();
             collection.AddSingleton<PairHandlerFactory>();
             collection.AddSingleton<PairDataApplicationHandlerFactory>();
@@ -159,32 +162,23 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddSingleton<CharaDataNearbyManager>();
             collection.AddSingleton<CharaDataGposeTogetherManager>();
 
-            collection.AddSingleton(s => new VfxSpawnManager(s.GetRequiredService<ILogger<VfxSpawnManager>>(),
-                gameInteropProvider, s.GetRequiredService<MareMediator>()));
+            collection.AddSingleton<VfxSpawnManager>();
             collection.AddSingleton((s) => new BlockedCharacterHandler(s.GetRequiredService<ILogger<BlockedCharacterHandler>>(), gameInteropProvider));
             collection.AddSingleton<AnimationBindGuard>();
             collection.AddSingleton<SkeletonMappingFix>();
             collection.AddSingleton<ShaderBufferGuard>();
+            collection.AddSingleton<VfxPoolGuard>();
             collection.AddSingleton<MitigationsManager>();
             collection.AddSingleton<LightlessCoexistence>();
-            collection.AddSingleton((s) => new IpcProvider(s.GetRequiredService<ILogger<IpcProvider>>(),
-                pluginInterface,
-                s.GetRequiredService<CharaDataManager>(),
-                s.GetRequiredService<MareMediator>(),
-                s.GetRequiredService<DalamudUtilService>(),
-                s.GetRequiredService<ApiController>(),
-                s.GetRequiredService<PairManager>(),
-                s.GetRequiredService<PerformanceConfigurationManager>(), s.GetRequiredService<MareConfigService>(),
-                s.GetRequiredService<GroupZoneSyncManager>()));
+            collection.AddSingleton<IpcProvider>();
             collection.AddSingleton<SelectPairForTagUi>();
             collection.AddSingleton((s) => new EventAggregator(pluginInterface.ConfigDirectory.FullName,
                 s.GetRequiredService<ILogger<EventAggregator>>(), s.GetRequiredService<MareMediator>()));
             collection.AddSingleton((s) => new DalamudUtilService(s.GetRequiredService<ILogger<DalamudUtilService>>(),
-                clientState, objectTable, framework, gameGui, condition, gameData, targetManager, gameConfig, gameInteropProvider,
+                clientState, objectTable, framework, gameLifecycle, s.GetRequiredService<IHostApplicationLifetime>(), gameGui, condition, gameData, targetManager, gameConfig, gameInteropProvider,
                 s.GetRequiredService<BlockedCharacterHandler>(), s.GetRequiredService<MareMediator>(), s.GetRequiredService<PerformanceCollectorService>(),
                 s.GetRequiredService<MareConfigService>()));
-            collection.AddSingleton(s => new PairManager(s.GetRequiredService<ILogger<PairManager>>(), s.GetRequiredService<PairFactory>(), s.GetRequiredService<MareConfigService>(), 
-                s.GetRequiredService<DalamudUtilService>(), s.GetRequiredService<ServerConfigurationManager>(), s.GetRequiredService<MareMediator>()));
+            collection.AddSingleton<PairManager>();
             collection.AddSingleton(s => new Lazy<PairManager>(s.GetRequiredService<PairManager>));
             collection.AddSingleton<PairDataApplicationManager>();
             // The manager depends on the handler factory through PairManager
@@ -205,7 +199,7 @@ public sealed class Plugin : IDalamudPlugin
                 s.GetRequiredService<MareConfigService>()));
             collection.AddSingleton((s) => new PairContextMenuHandler(s.GetRequiredService<ILogger<PairContextMenuHandler>>(), s.GetRequiredService<MareMediator>(), contextMenu, s.GetRequiredService<MareConfigService>(),
                 s.GetRequiredService<DalamudUtilService>(), s.GetRequiredService<PairManager>(), s.GetRequiredService<ApiController>(),
-                s.GetRequiredService<PairInviteManager>(), s.GetRequiredService<PerformanceConfigurationManager>(), s.GetRequiredService<IpcManager>()));
+                s.GetRequiredService<PairInviteManager>(), s.GetRequiredService<PerformanceConfigurationManager>(), s.GetRequiredService<IpcManager>(), addonLifecycle));
             collection.AddSingleton((s) => new DtrEntry(s.GetRequiredService<ILogger<DtrEntry>>(), dtrBar, s.GetRequiredService<MareConfigService>(),
                 s.GetRequiredService<MareMediator>(), s.GetRequiredService<PairManager>(), s.GetRequiredService<IBroadcastManager>(), s.GetRequiredService<ApiController>()));
             collection.AddSingleton(s => new ExperimentalMusic(s.GetRequiredService<IpcCallerPenumbra>(), s.GetRequiredService<ILogger<ExperimentalMusic>>(), framework, s.GetRequiredService<DalamudUtilService>(),
@@ -300,7 +294,6 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddScoped<IPopupHandler, BlockUserPopupHandler>();
             collection.AddScoped<IPopupHandler, PauseUserPopupHandler>();
             collection.AddScoped<CacheCreationService>();
-            collection.AddScoped<PlayerDataFactory>();
             collection.AddScoped<VisibleUserDataDistributorService>();
             collection.AddScoped((s) => new UiService(s.GetRequiredService<ILogger<UiService>>(), pluginInterface.UiBuilder, s.GetRequiredService<MareConfigService>(),
                 s.GetRequiredService<StageConfigService>(), s.GetRequiredService<WindowSystem>(), s.GetServices<WindowMediatorSubscriberBase>(),
@@ -311,7 +304,7 @@ public sealed class Plugin : IDalamudPlugin
                 s.GetRequiredService<MareMediator>(), s.GetRequiredService<MareConfigService>(), s.GetRequiredService<GroupZoneSyncManager>(), s.GetRequiredService<PlayerPerformanceConfigService>(), chatGui, pluginLog));
             collection.AddScoped((s) => new UiSharedService(s.GetRequiredService<ILogger<UiSharedService>>(), s.GetRequiredService<IpcManager>(), s.GetRequiredService<ApiController>(),
                 s.GetRequiredService<CacheMonitor>(), s.GetRequiredService<FileDialogManager>(), s.GetRequiredService<MareConfigService>(), s.GetRequiredService<DalamudUtilService>(),
-                pluginInterface, textureProvider, s.GetRequiredService<Dalamud.Localization>(), s.GetRequiredService<ServerConfigurationManager>(), s.GetRequiredService<TokenProvider>(),
+                pluginInterface, textureProvider, s.GetRequiredService<Dalamud.Localization>(), s.GetRequiredService<ServerConfigurationManager>(),
                 s.GetRequiredService<MareMediator>(), dataManager));
             collection.AddHostedService(p => p.GetRequiredService<ConfigurationSaveService>());
             collection.AddHostedService(p => p.GetRequiredService<MareMediator>());
@@ -323,6 +316,8 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddHostedService(p => p.GetRequiredService<PerformanceCollectorService>());
             collection.AddHostedService(p => p.GetRequiredService<DtrEntry>());
             collection.AddHostedService(p => p.GetRequiredService<EventAggregator>());
+            // ordering matters here
+            collection.AddHostedService(p => p.GetRequiredService<IpcGenericPluginProvider>());
             collection.AddHostedService(p => p.GetRequiredService<IpcProvider>());
             collection.AddHostedService(p => p.GetRequiredService<MarePlugin>());
             collection.AddHostedService(p => p.GetRequiredService<GroupZoneSyncManager>());
@@ -336,16 +331,53 @@ public sealed class Plugin : IDalamudPlugin
             collection.AddHostedService(p => p.GetRequiredService<SkeletonMappingFix>());
             collection.AddHostedService(p => p.GetRequiredService<ShaderBufferGuard>());
             collection.AddHostedService(p => p.GetRequiredService<LightlessCoexistence>());
+            collection.AddHostedService(p => p.GetRequiredService<VfxPoolGuard>());
             collection.AddHostedService(p => p.GetRequiredService<ExperimentalMusic>());
+            collection.AddHostedService<DisplayCullingManager>();
         })
         .Build();
 
-        _ = _host.StartAsync();
+        _shutdown = new(ShutdownAsync);
     }
 
-    public void Dispose()
+    public async Task LoadAsync(CancellationToken cancellationToken)
     {
-        _host.StopAsync().GetAwaiter().GetResult();
-        _host.Dispose();
+        try
+        {
+            await _host.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception startupError)
+        {
+            try
+            {
+                await DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception shutdownError)
+            {
+                throw new AggregateException(startupError, shutdownError);
+            }
+            throw;
+        }
+    }
+
+    public ValueTask DisposeAsync() => new(_shutdown.Value);
+
+    private async Task ShutdownAsync()
+    {
+        try
+        {
+            await _host.StopAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_host is IAsyncDisposable asyncHost)
+            {
+                await asyncHost.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                _host.Dispose();
+            }
+        }
     }
 }

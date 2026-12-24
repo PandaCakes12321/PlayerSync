@@ -23,7 +23,7 @@ using MareSynchronos.Services.Configuration;
 using MareSynchronos.UI.ModernUi;
 using MareSynchronos.Utils;
 using MareSynchronos.WebAPI;
-using MareSynchronos.WebAPI.SignalR;
+
 using Microsoft.Extensions.Logging;
 using System.IdentityModel.Tokens.Jwt;
 using System.Numerics;
@@ -54,7 +54,6 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
     private readonly Dictionary<string, object?> _selectedComboItems = new(StringComparer.Ordinal);
     private readonly ServerConfigurationManager _serverConfigurationManager;
     private readonly ITextureProvider _textureProvider;
-    private readonly TokenProvider _tokenProvider;
     private readonly IDataManager _dataManager;
     private bool _brioExists = false;
     private bool _cacheDirectoryHasOtherFilesThanCache = false;
@@ -87,7 +86,7 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
         MareConfigService configService, DalamudUtilService dalamudUtil, IDalamudPluginInterface pluginInterface,
         ITextureProvider textureProvider,
         Dalamud.Localization localization,
-        ServerConfigurationManager serverManager, TokenProvider tokenProvider, MareMediator mediator, IDataManager dataManager) : base(logger, mediator)
+        ServerConfigurationManager serverManager, MareMediator mediator, IDataManager dataManager) : base(logger, mediator)
     {
         _ipcManager = ipcManager;
         _apiController = apiController;
@@ -99,7 +98,6 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
         _textureProvider = textureProvider;
         _localization = localization;
         _serverConfigurationManager = serverManager;
-        _tokenProvider = tokenProvider;
         _dataManager = dataManager;
         _localization.SetupWithLangCode("en");
 
@@ -311,8 +309,35 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
         return (shouldHighlight, highlightColor);
     }
 
-    public (bool Enabled, uint Color) GetPairNameColorForUiList(Pair pair)
+    public static void AttachPairNameToolTip(AppearanceFilterReason filterReasons, string? actions = null)
     {
+        if (filterReasons != AppearanceFilterReason.None && ImGui.IsItemHovered())
+        {
+            var reasons = filterReasons.ToString().Replace(nameof(AppearanceFilterReason.Adaptive), "Adaptive", StringComparison.Ordinal);
+            var message = $"Appearance is being filtered ({reasons})";
+            if (actions == null)
+            {
+                ImGui.SetTooltip(message);
+
+                return;
+            }
+
+            actions = message + TooltipSeparator + actions;
+        }
+
+        if (actions != null)
+        {
+            AttachToolTip(actions);
+        }
+    }
+
+    public (bool Enabled, uint Color) GetPairNameColorForUiList(Pair pair, AppearanceFilterReason filterReasons = AppearanceFilterReason.None)
+    {
+        if (filterReasons != AppearanceFilterReason.None)
+        {
+            return (true, ImGui.GetColorU32(ImGuiCol.TextDisabled));
+        }
+
         var (shouldHighlight, highlightColor) = ShouldHighlightOnHover(pair);
         if (shouldHighlight)
         {
@@ -770,7 +795,7 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
                 foreach (var (value, name) in entries)
                 {
                     bool selected = string.Equals(selection, value, comparison);
-                    var display = string.IsNullOrWhiteSpace(name) ? value : $"{value} ({name})";
+                    var display = string.IsNullOrWhiteSpace(value) ? "(blank entry)" : string.IsNullOrWhiteSpace(name) ? value : $"{value} ({name})";
 
                     if (ImGui.Selectable($"{display}##{i++}", selected))
                     {
@@ -808,22 +833,25 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
 
     public string? DrawPausedPairFilters(string id, ref string filter)
     {
+        var reason = DrawPairFilters(id, ref filter, PauseReasonText.FilterOptions, static reason => reason ?? PauseReasonText.AllPauseReasons);
+
+        return string.Equals(reason, PauseReasonText.AllPauseReasons, StringComparison.Ordinal) ? null : reason;
+    }
+
+    public T? DrawPairFilters<T>(string id, ref string filter, IReadOnlyList<T> options, Func<T?, string> toName)
+    {
         const string filterLabel = "Filter";
         var style = ImGui.GetStyle();
         var labelAndSpacingWidth = ImGui.CalcTextSize(filterLabel).X + style.ItemInnerSpacing.X + style.ItemSpacing.X;
         var width = MathF.Max(1f, MathF.Min(260f * ImGuiHelpers.GlobalScale, (ImGui.GetContentRegionAvail().X - labelAndSpacingWidth) / 2f));
         ImGui.SetNextItemWidth(width);
-        var reason = DrawCombo(
-            $"###{id}",
-            PauseReasonText.FilterOptions,
-            static reason => reason ?? PauseReasonText.AllPauseReasons,
-            initialSelectedItem: PauseReasonText.AllPauseReasons);
+        var selected = DrawCombo($"###{id}", options, toName, initialSelectedItem: options[0]);
 
         ImGui.SameLine();
         ImGui.SetNextItemWidth(width);
-        ImGui.InputText($"{filterLabel}##pausedPairs", ref filter, 128);
+        ImGui.InputText($"{filterLabel}##{id}", ref filter, 128);
 
-        return string.Equals(reason, PauseReasonText.AllPauseReasons, StringComparison.Ordinal) ? null : reason;
+        return selected;
     }
 
     public T? DrawCombo<T>(string comboName, IEnumerable<T> comboItems, Func<T?, string> toName,
@@ -998,8 +1026,7 @@ public partial class UiSharedService : DisposableMediatorSubscriberBase
                 {
                     if (IconTextButton(FontAwesomeIcon.Exclamation, "Renew OAuth2 token manually") && CtrlPressed())
                     {
-                        _ = _tokenProvider.TryUpdateOAuth2LoginTokenAsync(selectedServer, forced: true)
-                            .ContinueWith((_) => _apiController.CreateConnectionsAsync());
+                        _ = _apiController.RenewOAuthAsync(selectedServer);
                     }
                 }
                 DrawHelpText("Hold CTRL to manually refresh your OAuth2 token. Normally you do not need to do this.");
