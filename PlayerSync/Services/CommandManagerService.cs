@@ -18,8 +18,8 @@ public sealed class CommandManagerService : IDisposable
 {
     private const string _commandName = "/sync";
     private const string _secondaryCommandName = "/psync";
-    // one command for the public syncs: /syncs toggles ZoneSync (on|off to set it) - bind it to a button
-    private const string _syncsCommandName = "/syncs";
+    // one command for the public syncs: /lsync flips ZoneSync on or off - bind it to a button
+    private const string _syncsCommandName = "/lsync";
 
     private readonly ApiController _apiController;
     private readonly ICommandManager _commandManager;
@@ -97,7 +97,7 @@ public sealed class CommandManagerService : IDisposable
 
         var syncsHandler = new CommandInfo(OnSyncsCommand)
         {
-            HelpMessage = "Toggles the public syncs (ZoneSync). /syncs on|off sets it.",
+            HelpMessage = "Flips the public syncs on or off (ZoneSync). Just /lsync toggle.",
             ShowInHelp = true
         };
         TryAddHandler_NoThrow(_syncsCommandName, syncsHandler);
@@ -116,7 +116,7 @@ public sealed class CommandManagerService : IDisposable
         SafeRemove(_syncsCommandName);
     }
 
-    // /syncs [on|off]: the same as "/sync zonesync" - toggles it when no word is given
+    // /lsync: the same as "/sync zonesync" - flips it (on|off still work if typed)
     private void OnSyncsCommand(string command, string args)
     {
         var word = args.Trim().ToLowerInvariant();
