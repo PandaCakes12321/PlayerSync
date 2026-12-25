@@ -32,6 +32,7 @@ namespace MareSynchronos.UI;
 public class CompactUi : WindowMediatorSubscriberBase
 {
     private readonly ApiController _apiController;
+    private readonly GroupZoneSyncManager _zoneSyncToggle;
     private readonly MareConfigService _configService;
     private readonly StageConfigService _stageConfigService;
     private readonly PlayerPerformanceConfigService _playerPerformanceConfig;
@@ -71,6 +72,7 @@ public class CompactUi : WindowMediatorSubscriberBase
         PlayerPerformanceConfigService playerPerformanceConfig, ServerConfigurationManager serverConfigurationManager, PairInviteManager pairRequestManager)
         : base(logger, mediator, "###PlayerSyncMainUI", performanceCollectorService)
     {
+        _zoneSyncToggle = zoneSyncManager;
         _uiSharedService = uiShared;
         _configService = configService;
         _stageConfigService = stageConfigService;
@@ -300,6 +302,25 @@ public class CompactUi : WindowMediatorSubscriberBase
 
         ImGui.EndChild();
     }
+    // The ZoneSync button, at the left of the server line. Same switch as /syncs and /sync zonesync.
+    private void DrawZoneSyncToggle()
+    {
+        bool on = _zoneSyncToggle.ZoneSyncEnabled;
+        var label = on ? "ZoneSync: On" : "ZoneSync: Off";
+        var colour = on ? new Vector4(0.20f, 0.55f, 0.25f, 1f) : new Vector4(0.35f, 0.35f, 0.38f, 1f);
+        ImGui.SetCursorPosX(ImGui.GetWindowContentRegionMin().X + ImGui.GetStyle().ItemSpacing.X);
+        ImGui.PushStyleColor(ImGuiCol.Button, colour);
+        if (ImGui.Button(label + "###zonesync-toggle"))
+        {
+            _zoneSyncToggle.SetZoneSyncEnabled(!on);
+        }
+        ImGui.PopStyleColor();
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip("Turns ZoneSync on or off (the same as /syncs).");
+        }
+    }
+
     private void DrawServerStatus()
     {
         var buttonSize = _uiSharedService.GetIconButtonSize(FontAwesomeIcon.Link);
@@ -316,6 +337,8 @@ public class CompactUi : WindowMediatorSubscriberBase
 
         if (_apiController.ServerState is ServerState.Connected)
         {
+            DrawZoneSyncToggle();
+            ImGui.SameLine(0, 0);
             ImGui.SetCursorPosX((ImGui.GetWindowContentRegionMin().X + UiSharedService.GetWindowContentRegionWidth()) / 2 - (userSize.X + textSize.X) / 2 - ImGui.GetStyle().ItemSpacing.X / 2);
             if (!printShard) ImGui.AlignTextToFramePadding();
             ImGui.TextColored(ImGuiColors.ParsedGreen, userCount);
