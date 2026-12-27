@@ -1846,6 +1846,15 @@ public sealed partial class PairDataApplicationHandler : DisposableMediatorSubsc
 
                                 if (!_pairDataApplicationManager.TryRevertPendingPairOnFramework(Pair.ContendId, objectKind))
                                 {
+                                    // A companion that never draws (hidden or culled) can't finish its cleanup. Failing here would requeue the whole pair
+                                    // and redraw the player on every retry. The pending cleanup redraws the companion on its own once it is drawn.
+                                    if (objectKind != ObjectKind.Player && (penumbraApplied || (!updateModdedPaths && !updateManip)))
+                                    {
+                                        Logger.LogDebug("[REDRAW] app: {app} uid: {uid} skipping {kind}, its previous cleanup is still pending", applicationId, Pair.UserData.UID, objectKind);
+                                        nonPlayerObjectAndNull = true;
+                                        return;
+                                    }
+
                                     throw new PairDataApplicationException(PairDataExceptionReason.InvalidCharacterState, "Previous pair appearance cleanup is still pending!");
                                 }
 
