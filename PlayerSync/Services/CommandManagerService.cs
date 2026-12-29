@@ -19,7 +19,8 @@ public sealed class CommandManagerService : IDisposable
     private const string _commandName = "/sync";
     private const string _secondaryCommandName = "/psync";
     // one command for the public syncs: /lsync flips ZoneSync on or off - bind it to a button
-    private const string _syncsCommandName = "/lsync";
+    // the zone flip: /zsync flips ZoneSync on or off (on|off also work). Original commands are unchanged.
+    private const string _syncsCommandName = "/zsync";
 
     private readonly ApiController _apiController;
     private readonly ICommandManager _commandManager;
@@ -90,17 +91,17 @@ public sealed class CommandManagerService : IDisposable
 
         var psyncOk = TryAddHandler_NoThrow(_secondaryCommandName, psyncHandler);
 
+        var zsyncHandler = new CommandInfo(OnSyncsCommand)
+        {
+            HelpMessage = "Flips ZoneSync on or off. Just /zsync.",
+            ShowInHelp = true
+        };
+        TryAddHandler_NoThrow(_syncsCommandName, zsyncHandler);
+
         ActiveAlias = syncOk ? _commandName : _secondaryCommandName;
 
         // So we can use this in a couple other chat printerrors 
         CommandAlias.Active = ActiveAlias;
-
-        var syncsHandler = new CommandInfo(OnSyncsCommand)
-        {
-            HelpMessage = "Flips the public syncs on or off (ZoneSync). Just /lsync toggle.",
-            ShowInHelp = true
-        };
-        TryAddHandler_NoThrow(_syncsCommandName, syncsHandler);
 
         if (!psyncOk && !syncOk)
         {
